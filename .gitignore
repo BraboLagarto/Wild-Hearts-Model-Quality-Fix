@@ -1,0 +1,12 @@
+# Build outputs
+/build/
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.exp
+
+# Local / editor
+.vs/
+*.user
+*.log
