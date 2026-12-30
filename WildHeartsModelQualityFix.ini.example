@@ -1,0 +1,34 @@
+# WildHeartsModelQualityFix (winmm.dll) v1.1 - optional config example
+# Copy to "WildHeartsModelQualityFix.ini" next to winmm.dll in the WILD HEARTS folder.
+# All keys are optional. With no file, only model_quality_floor=3 is applied.
+# Values are in-memory row overrides applied after each graphics-config row load
+# (CGameHardwareDependentGraphicsConfig, WILD HEARTS.exe 1.0.3.3 row loader 0x1438cf3c0).
+# The game may persist overridden rows to its saved settings; back up your save/config
+# before experimenting, and remove/comment keys to return to defaults.
+
+# Model-quality floor (0 disables; otherwise 1..3; default 3 = High preset).
+# Keeps static field objects (trees, stairs, railings, rubble) at full model quality.
+model_quality_floor=3
+
+# --- Quality / preset IDs (int; leave commented/off to keep the game's row value) ---
+# cfg_preset_id=              # +0x24 configPresetID (0=lowest, 2=hardware-default, 3=High, 4=low/custom)
+# cfg_model_quality_id=       # +0x28 modelQualityID (1=lowest, 2=hardware-default/vanilla LOD bug, 3=High); overrides the floor above
+# cfg_texture_filtering_id=   # +0x2c textureFilteringID (0=lowest, 1=hardware/low, 2=High)
+# cfg_shadow_quality_id=      # +0x30 shadowQualityID (0=lowest, 1=hardware/low, 2=High)
+# cfg_reflection_quality_id=  # +0x34 reflectionQualityID (0=lowest, 1=hardware/low, 2=High)
+# cfg_gi_id=                  # +0x38 globalIlluminationID (0=lowest, 1=hardware/low, 2=High)
+# cfg_cloud_quality_id=       # +0x3c cloudQualityID (0=lowest, 1=hardware/low, 2=High)
+# cfg_particle_visible_id=    # +0x48 particleVisibleNumType (0=lowest, 1=hardware/low, 2=High)
+# cfg_procedural_density_id=  # +0x4c proceduralDensityID (0=lowest, 1=hardware/low, 2=High)
+
+# --- Feature toggles (0/1) ---
+# cfg_enable_hdr=             # +0x59 enableHDR
+# cfg_enable_dof=             # +0x5c enableDOF
+# cfg_enable_motion_blur=     # +0x5a enableMotionBlur
+# cfg_enable_ao=              # +0x5b enableAmbientOcclusion
+
+# --- Float scale multipliers (0..1000; default row value is 1.0 unless noted) ---
+# cfg_rlr_sample_scale=       # +0x68 RLRSampleScale: RLR (ray-marched reflection) sampling scale; 1.0 default (some low rows 0/1)
+# cfg_shadow_clip_scale=      # +0x6c shadowClipDistScale: shadow clip / draw distance scale; 1.0 default [effect untested]
+# cfg_field_clip_scale=       # +0x70 fieldObjectClipDistScale: field-object clip / draw distance scale; 1.0 default [untested]
+# cfg_field_lod_scale=        # +0x74 fieldObjectLODDistScale: field-object LOD distance scale; 1.0 default; 4.0 did NOT fix LODs when modelQualityID=2

@@ -1,12 +1,15 @@
-// Minimal WILD HEARTS model-quality fix, shipped as a winmm.dll proxy.
+// Minimal WILD HEARTS model-quality fix + optional graphics-config overrides, shipped as a
+// winmm.dll proxy.
 //
 // - Forwards all system winmm.dll exports (names + ordinals) to
 //   %SystemRoot%\System32\winmm.dll, resolved lazily on first use.
 // - Hooks WILD HEARTS.exe 1.0.3.3 graphics-config row loader (RVA 0x38cf3c0) with a
 //   prologue-validated MinHook detour and floors CGameHardwareDependentGraphicsConfig
-//   .modelQualityID (+0x28) to 3, matching the High preset. This prevents static field
-//   objects (trees, staircases, railings, rubble, etc.) from collapsing into tiny proxy
-//   LODs / disappearing at near-mid distances.
+//   .modelQualityID (+0x28) to 3 (High preset) by default.
+// - Optional WildHeartsModelQualityFix.ini next to winmm.dll can override the other
+//   CGameHardwareDependentGraphicsConfig row fields found in 1.0.3.3 (quality IDs,
+//   feature toggles, and the four float scale fields incl. shadowClipDistScale,
+//   fieldObjectClipDistScale, fieldObjectLODDistScale and RLRSampleScale).
 // - Fail-closed: if the executable build/prologue does not match, no hook is installed.
 //
 // No other game files, shaders, D3D12 hooks, or overlays are touched.
@@ -18,9 +21,11 @@
 #include "winmm_exports.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 
@@ -30,7 +35,7 @@ extern "C" void EnsureWinmmResolved();
 
 namespace {
 
-constexpr int kModelQualityFloor = 3;
+constexpr int kDefaultModelQualityFloor = 3;
 constexpr uint32_t kGfxCfgRva = 0x38cf3c0;
 // WILD HEARTS.exe 1.0.3.3 (Steam): CGameHardwareDependentGraphicsConfig row loader prologue.
 constexpr uint8_t kGfxCfgPrologue[16] = {
@@ -42,6 +47,54 @@ using FnGfxCfg = uint64_t (*)(uint64_t, uint64_t, uint64_t);
 FnGfxCfg g_origGfxCfg = nullptr;
 std::atomic<uint32_t> g_fixCount{0};
 std::atomic<int> g_loggedFixes{0};
+
+struct CfgIntDef
+{
+    int offset;
+    bool isByte;
+    const char* name;
+    const char* key;
+};
+constexpr CfgIntDef kCfgIntDefs[] = {
+    {0x24, false, "configPresetID", "cfg_preset_id"},
+    {0x28, false, "modelQualityID", "cfg_model_quality_id"},
+    {0x2c, false, "textureFilteringID", "cfg_texture_filtering_id"},
+    {0x30, false, "shadowQualityID", "cfg_shadow_quality_id"},
+    {0x34, false, "reflectionQualityID", "cfg_reflection_quality_id"},
+    {0x38, false, "globalIlluminationID", "cfg_gi_id"},
+    {0x3c, false, "cloudQualityID", "cfg_cloud_quality_id"},
+    {0x48, false, "particleVisibleNumType", "cfg_particle_visible_id"},
+    {0x4c, false, "proceduralDensityID", "cfg_procedural_density_id"},
+    {0x59, true, "enableHDR", "cfg_enable_hdr"},
+    {0x5c, true, "enableDOF", "cfg_enable_dof"},
+    {0x5a, true, "enableMotionBlur", "cfg_enable_motion_blur"},
+    {0x5b, true, "enableAmbientOcclusion", "cfg_enable_ao"},
+};
+constexpr size_t kCfgIntCount = sizeof(kCfgIntDefs) / sizeof(kCfgIntDefs[0]);
+
+struct CfgFloatDef
+{
+    int offset;
+    const char* name;
+    const char* key;
+};
+constexpr CfgFloatDef kCfgFloatDefs[] = {
+    {0x68, "RLRSampleScale", "cfg_rlr_sample_scale"},
+    {0x6c, "shadowClipDistScale", "cfg_shadow_clip_scale"},
+    {0x70, "fieldObjectClipDistScale", "cfg_field_clip_scale"},
+    {0x74, "fieldObjectLODDistScale", "cfg_field_lod_scale"},
+};
+constexpr size_t kCfgFloatCount = sizeof(kCfgFloatDefs) / sizeof(kCfgFloatDefs[0]);
+
+struct CfgOverrides
+{
+    int modelQualityFloor = kDefaultModelQualityFloor;
+    bool hasInt[kCfgIntCount] = {};
+    int intValue[kCfgIntCount] = {};
+    bool hasFloat[kCfgFloatCount] = {};
+    float floatValue[kCfgFloatCount] = {};
+};
+CfgOverrides g_cfg;
 
 void LogLine(const char* fmt, ...)
 {
@@ -80,6 +133,150 @@ void LogLine(const char* fmt, ...)
         WriteFile(f, line, (DWORD)(len < (int)sizeof(line) ? len : (int)sizeof(line) - 1), &written, nullptr);
     }
     CloseHandle(f);
+}
+
+bool ReadWholeFile(const wchar_t* path, char* out, size_t cap, size_t* outLen)
+{
+    if (outLen)
+        *outLen = 0;
+    if (!path || !out || cap < 2)
+        return false;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE)
+        return false;
+    LARGE_INTEGER size = {};
+    if (!GetFileSizeEx(f, &size) || size.QuadPart < 0 || (uint64_t)size.QuadPart >= cap)
+    {
+        CloseHandle(f);
+        return false;
+    }
+    DWORD got = 0;
+    const BOOL ok = ReadFile(f, out, (DWORD)size.QuadPart, &got, nullptr);
+    CloseHandle(f);
+    if (!ok)
+        return false;
+    out[got] = 0;
+    if (outLen)
+        *outLen = got;
+    return true;
+}
+
+char* Trim(char* s)
+{
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+        ++s;
+    size_t n = std::strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n'))
+        s[--n] = 0;
+    return s;
+}
+
+void ApplyConfigLine(char* line)
+{
+    char* s = Trim(line);
+    if (!*s || *s == '#' || *s == ';')
+        return;
+    char* eq = std::strchr(s, '=');
+    if (!eq)
+        return;
+    *eq = 0;
+    char* key = Trim(s);
+    char* val = Trim(eq + 1);
+    if (!*key)
+        return;
+
+    if (_stricmp(key, "model_quality_floor") == 0)
+    {
+        int v = std::atoi(val);
+        if (v < 0)
+            v = 0;
+        if (v > 3)
+            v = 3;
+        g_cfg.modelQualityFloor = v;
+        LogLine("config: model_quality_floor=%d", v);
+        return;
+    }
+    for (size_t i = 0; i < kCfgIntCount; ++i)
+    {
+        if (_stricmp(key, kCfgIntDefs[i].key) != 0)
+            continue;
+        int v = std::atoi(val);
+        if (v < 0)
+        {
+            g_cfg.hasInt[i] = false;
+            LogLine("config: %s=off", kCfgIntDefs[i].key);
+            return;
+        }
+        if (kCfgIntDefs[i].isByte)
+            v = (v != 0) ? 1 : 0;
+        else if (v > 31)
+            v = 31;
+        g_cfg.hasInt[i] = true;
+        g_cfg.intValue[i] = v;
+        LogLine("config: %s=%d (%s +0x%x)", kCfgIntDefs[i].key, v, kCfgIntDefs[i].name, kCfgIntDefs[i].offset);
+        return;
+    }
+    for (size_t i = 0; i < kCfgFloatCount; ++i)
+    {
+        if (_stricmp(key, kCfgFloatDefs[i].key) != 0)
+            continue;
+        const double d = std::atof(val);
+        if (!(d == d) || d < 0.0 || d > 1000.0)
+        {
+            g_cfg.hasFloat[i] = false;
+            LogLine("config: %s invalid/ignored (%s)", kCfgFloatDefs[i].key, val);
+            return;
+        }
+        g_cfg.hasFloat[i] = true;
+        g_cfg.floatValue[i] = (float)d;
+        LogLine("config: %s=%.6g (%s +0x%x)", kCfgFloatDefs[i].key, d, kCfgFloatDefs[i].name, kCfgFloatDefs[i].offset);
+        return;
+    }
+    LogLine("config: unknown key '%s' ignored", key);
+}
+
+void LoadConfig()
+{
+    wchar_t modPath[MAX_PATH * 2] = {};
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&LoadConfig), &self) ||
+        !self || GetModuleFileNameW(self, modPath, (DWORD)std::size(modPath)) == 0)
+        return;
+    wchar_t* slash = wcsrchr(modPath, L'\\');
+    if (slash)
+        slash[1] = 0;
+    wchar_t cfgPath[MAX_PATH * 2] = {};
+    swprintf_s(cfgPath, L"%sWildHeartsModelQualityFix.ini", modPath);
+
+    char buf[65536] = {};
+    size_t len = 0;
+    if (!ReadWholeFile(cfgPath, buf, sizeof(buf), &len))
+    {
+        LogLine("config: no WildHeartsModelQualityFix.ini next to winmm.dll; defaults (floor=%d, overrides off)",
+                g_cfg.modelQualityFloor);
+        return;
+    }
+    wchar_t shown[MAX_PATH * 2] = {};
+    swprintf_s(shown, L"%s", cfgPath);
+    char shownA[MAX_PATH * 4] = {};
+    WideCharToMultiByte(CP_ACP, 0, shown, -1, shownA, sizeof(shownA), nullptr, nullptr);
+    LogLine("config: loaded %s (%zu bytes)", shownA, len);
+
+    char* p = buf;
+    while (*p)
+    {
+        char* next = std::strchr(p, '\n');
+        if (!next)
+        {
+            ApplyConfigLine(p);
+            break;
+        }
+        *next = 0;
+        ApplyConfigLine(p);
+        p = next + 1;
+    }
 }
 
 uintptr_t WinmmMissing()
@@ -158,22 +355,72 @@ bool IsRangeAccessible(uint64_t addr, size_t len, bool needWrite)
 uint64_t DetourGfxCfg(uint64_t a, uint64_t b, uint64_t c)
 {
     uint64_t ret = g_origGfxCfg(a, b, c);
-    if (IsRangeAccessible(a, 0x78, false))
+    if (!IsRangeAccessible(a, 0x78, false))
+        return ret;
+
+    // 1) Model-quality floor (default 3 = High preset) so static field objects keep full LODs.
+    if (g_cfg.modelQualityFloor > 0 && IsRangeAccessible(a + 0x28, sizeof(int), true))
     {
         int* mq = reinterpret_cast<int*>(a + 0x28);
-        if (IsRangeAccessible(a + 0x28, sizeof(int), true))
+        const int old = *mq;
+        if (old < g_cfg.modelQualityFloor)
         {
-            const int old = *mq;
-            if (old < kModelQualityFloor)
+            *mq = g_cfg.modelQualityFloor;
+            const int ln = g_loggedFixes.fetch_add(1, std::memory_order_relaxed);
+            if (ln < 32)
+                LogLine("cfgfix: row=%llu modelQualityID(+0x28) %d -> %d",
+                        (unsigned long long)c, old, g_cfg.modelQualityFloor);
+        }
+    }
+
+    // 2) Optional explicit overrides (applied after the floor; cfg_model_quality_id can lower it).
+    for (size_t i = 0; i < kCfgIntCount; ++i)
+    {
+        if (!g_cfg.hasInt[i])
+            continue;
+        const CfgIntDef& d = kCfgIntDefs[i];
+        if (!IsRangeAccessible(a + d.offset, d.isByte ? 1 : 4, true))
+            continue;
+        if (d.isByte)
+        {
+            uint8_t* p = reinterpret_cast<uint8_t*>(a + d.offset);
+            const unsigned old = *p;
+            const unsigned nv = (unsigned)(g_cfg.intValue[i] ? 1 : 0);
+            if (old != nv)
             {
-                *mq = kModelQualityFloor;
-                const uint32_t n = g_fixCount.fetch_add(1, std::memory_order_relaxed);
-                const int ln = g_loggedFixes.fetch_add(1, std::memory_order_relaxed);
-                if (ln < 32)
-                    LogLine("cfgfix: row=%llu modelQualityID(+0x28) %d -> %d",
-                            (unsigned long long)c, old, kModelQualityFloor);
-                (void)n;
+                *p = (uint8_t)nv;
+                LogLine("cfgsweep: row=%llu %s(+0x%x) %u -> %u",
+                        (unsigned long long)c, d.name, d.offset, old, nv);
             }
+        }
+        else
+        {
+            int* p = reinterpret_cast<int*>(a + d.offset);
+            const int old = *p;
+            const int nv = g_cfg.intValue[i];
+            if (old != nv)
+            {
+                *p = nv;
+                LogLine("cfgsweep: row=%llu %s(+0x%x) %d -> %d",
+                        (unsigned long long)c, d.name, d.offset, old, nv);
+            }
+        }
+    }
+    for (size_t i = 0; i < kCfgFloatCount; ++i)
+    {
+        if (!g_cfg.hasFloat[i])
+            continue;
+        const CfgFloatDef& d = kCfgFloatDefs[i];
+        if (!IsRangeAccessible(a + d.offset, sizeof(float), true))
+            continue;
+        float* p = reinterpret_cast<float*>(a + d.offset);
+        const float old = *p;
+        const float nv = g_cfg.floatValue[i];
+        if (old != nv)
+        {
+            *p = nv;
+            LogLine("cfgsweep: row=%llu %s(+0x%x) %.6g -> %.6g",
+                    (unsigned long long)c, d.name, d.offset, (double)old, (double)nv);
         }
     }
     return ret;
@@ -220,14 +467,23 @@ void InstallGfxCfgHook()
         return;
     }
     LogLine("hook: installed base=0x%llx rva=0x%x floor=%d", (unsigned long long)base, kGfxCfgRva,
-            kModelQualityFloor);
+            g_cfg.modelQualityFloor);
 }
+
+INIT_ONCE g_initOnce = INIT_ONCE_STATIC_INIT;
 
 DWORD WINAPI InitThread(LPVOID)
 {
     Sleep(100); // let the loader finish before loading system DLLs / hooking
-    EnsureWinmmResolved();
-    InstallGfxCfgHook();
+    InitOnceExecuteOnce(
+        &g_initOnce,
+        [](PINIT_ONCE, PVOID, PVOID*) -> BOOL {
+            LoadConfig();
+            EnsureWinmmResolved();
+            InstallGfxCfgHook();
+            return TRUE;
+        },
+        nullptr, nullptr);
     return 0;
 }
 
