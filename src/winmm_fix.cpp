@@ -6,7 +6,7 @@
 // - Hooks WILD HEARTS.exe 1.0.3.3 graphics-config row loader (RVA 0x38cf3c0) with a
 //   prologue-validated MinHook detour and floors CGameHardwareDependentGraphicsConfig
 //   .modelQualityID (+0x28) to 3 (High preset) by default.
-// - Optional WildHeartsModelQualityFix.ini next to winmm.dll can override the other
+// - Optional WHLodFix.ini next to winmm.dll can override the other
 //   CGameHardwareDependentGraphicsConfig row fields found in 1.0.3.3 (quality IDs,
 //   feature toggles, and the four float scale fields incl. shadowClipDistScale,
 //   fieldObjectClipDistScale, fieldObjectLODDistScale and RLRSampleScale).
@@ -248,13 +248,13 @@ void LoadConfig()
     if (slash)
         slash[1] = 0;
     wchar_t cfgPath[MAX_PATH * 2] = {};
-    swprintf_s(cfgPath, L"%sWildHeartsModelQualityFix.ini", modPath);
+    swprintf_s(cfgPath, L"%sWHLodFix.ini", modPath);
 
     char buf[65536] = {};
     size_t len = 0;
     if (!ReadWholeFile(cfgPath, buf, sizeof(buf), &len))
     {
-        LogLine("config: no WildHeartsModelQualityFix.ini next to winmm.dll; defaults (floor=%d, overrides off)",
+        LogLine("config: no WHLodFix.ini next to winmm.dll; defaults (floor=%d, overrides off)",
                 g_cfg.modelQualityFloor);
         return;
     }

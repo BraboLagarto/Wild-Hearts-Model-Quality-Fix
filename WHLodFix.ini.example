@@ -1,5 +1,5 @@
-# WildHeartsModelQualityFix (winmm.dll) v1.1 - optional config example
-# Copy to "WildHeartsModelQualityFix.ini" next to winmm.dll in the WILD HEARTS folder.
+# WHLodFix.ini (winmm.dll) v1.1 - optional config example
+# Copy to "WHLodFix.ini" next to winmm.dll in the WILD HEARTS folder.
 # All keys are optional. With no file, only model_quality_floor=3 is applied.
 # Values are in-memory row overrides applied after each graphics-config row load
 # (CGameHardwareDependentGraphicsConfig, WILD HEARTS.exe 1.0.3.3 row loader 0x1438cf3c0).

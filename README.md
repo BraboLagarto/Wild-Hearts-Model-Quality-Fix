@@ -4,7 +4,7 @@ A tiny standalone fix for **WILD HEARTS** that keeps static field objects — tr
 
 Shipped as a single **`winmm.dll`** proxy. No `dxgi.dll` replacement, no D3D12 hooks, no overlays, no ReShade/OptiScaler conflicts, no required config file.
 
-**v1.1** adds optional exposure of the other `CGameHardwareDependentGraphicsConfig` fields found alongside `modelQualityID` (quality IDs, feature toggles, shadow/field clip-distance scales, LOD distance scale, `RLRSampleScale`) via an optional `WildHeartsModelQualityFix.ini` next to `winmm.dll`.
+**v1.1** adds optional exposure of the other `CGameHardwareDependentGraphicsConfig` fields found alongside `modelQualityID` (quality IDs, feature toggles, shadow/field clip-distance scales, LOD distance scale, `RLRSampleScale`) via an optional `WHLodFix.ini` next to `winmm.dll`.
 
 ## The problem
 
@@ -15,7 +15,7 @@ WILD HEARTS stores its per-preset graphics settings in `CGameHardwareDependentGr
 - `winmm.dll` is a proxy for the system `winmm.dll`: all 181 exports are forwarded by name/ordinal to `%SystemRoot%\System32\winmm.dll` (resolved lazily on first use).
 - On startup it hooks the game's graphics-config row loader (`WILD HEARTS.exe` 1.0.3.3 Steam, RVA `0x38cf3c0`) with a prologue-validated MinHook detour.
 - After each row loads, `modelQualityID` (`+0x28`) is floored to **3** by default. The check runs every time the game loads its graphics config, so it survives in-game graphics changes and "restore defaults".
-- Optional explicit overrides from `WildHeartsModelQualityFix.ini` are applied after the floor (so `cfg_model_quality_id=2` can deliberately lower it for testing).
+- Optional explicit overrides from `WHLodFix.ini` are applied after the floor (so `cfg_model_quality_id=2` can deliberately lower it for testing).
 - **Fail-closed:** if the executable build / prologue bytes do not match, no hook is installed and nothing changes.
 - No game installation files are modified. No anti-cheat / DRM bypass. No other modules are hooked.
 
@@ -27,9 +27,9 @@ WILD HEARTS stores its per-preset graphics settings in `CGameHardwareDependentGr
 
 No other files are required. If another mod already places a `winmm.dll` in that folder, only one can be used. The fix is independent of `dxgi.dll`, so OptiScaler, ReShade, DLSS/FSR mods and other `dxgi.dll`-based tools can be used alongside it.
 
-## Optional config: `WildHeartsModelQualityFix.ini`
+## Optional config: `WHLodFix.ini`
 
-Copy `WildHeartsModelQualityFix.ini.example` to `WildHeartsModelQualityFix.ini` next to `winmm.dll` and uncomment the keys you want. With no file, defaults are: `model_quality_floor=3`, all overrides off.
+Copy `WHLodFix.ini.example` to `WHLodFix.ini` next to `winmm.dll` and uncomment the keys you want. With no file, defaults are: `model_quality_floor=3`, all overrides off.
 
 Flat `key=value`, `#`/`;` comments. All offsets verified from the 1.0.3.3 row loader (`0x1438cf3c0`). Overrides are in memory after each row load; the game may save them into its own settings on exit.
 
