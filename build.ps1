@@ -60,7 +60,7 @@ $steps += 'cl /nologo /MT /std:c++20 /O2 /W3 /EHsc /I"' + $outDir + '" /c "' + (
 $steps += 'ml64 /nologo /c "' + (Join-Path $outDir 'winmm_proxy.asm') + '" /Fo:"' + $asmObj + '"'
 $linkInputs = @($obj, $expObj, $asmObj) + $mhObjects
 $linkArgs = ($linkInputs | ForEach-Object { '"' + $_ + '"' }) -join ' '
-$steps += 'link /nologo /DLL /DEF:"' + $def + '" /OUT:"' + $dll + '" ' + $linkArgs + ' kernel32.lib'
+$steps += 'link /nologo /DLL /DEF:"' + $def + '" /OUT:"' + $dll + '" ' + $linkArgs + ' kernel32.lib user32.lib'
 
 $bat = Join-Path $outDir 'build.bat'
 [System.IO.File]::WriteAllLines($bat, (@('@echo off') + ($steps | ForEach-Object { $_ + ' || exit /b 1' })), [System.Text.Encoding]::Default)

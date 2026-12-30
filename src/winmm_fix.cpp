@@ -1,15 +1,16 @@
-// Minimal WILD HEARTS model-quality fix + optional graphics-config overrides, shipped as a
-// winmm.dll proxy.
+// Minimal WILD HEARTS model-quality fix + live-reloadable graphics-config overrides,
+// shipped as a winmm.dll proxy.
 //
 // - Forwards all system winmm.dll exports (names + ordinals) to
 //   %SystemRoot%\System32\winmm.dll, resolved lazily on first use.
 // - Hooks WILD HEARTS.exe 1.0.3.3 graphics-config row loader (RVA 0x38cf3c0) with a
-//   prologue-validated MinHook detour and floors CGameHardwareDependentGraphicsConfig
-//   .modelQualityID (+0x28) to 3 (High preset) by default.
-// - Optional WHLodFix.ini next to winmm.dll can override the other
-//   CGameHardwareDependentGraphicsConfig row fields found in 1.0.3.3 (quality IDs,
-//   feature toggles, and the four float scale fields incl. shadowClipDistScale,
-//   fieldObjectClipDistScale, fieldObjectLODDistScale and RLRSampleScale).
+//   prologue-validated MinHook detour, floors CGameHardwareDependentGraphicsConfig
+//   .modelQualityID (+0x28) to 3 (High preset), and applies optional WHLodFix.ini
+//   overrides to the loaded rows.
+// - Live reload: a thread registers reload_key (default F2, RegisterHotKey) and on press
+//   re-reads WHLodFix.ini and re-applies changed overrides to every loaded row in memory
+//   without restarting the game. Removing a key restores that field from the row's
+//   original (pre-mod) snapshot; deleting the ini restores defaults (floor=3, overrides off).
 // - Fail-closed: if the executable build/prologue does not match, no hook is installed.
 //
 // No other game files, shaders, D3D12 hooks, or overlays are touched.
@@ -21,13 +22,14 @@
 #include "winmm_exports.h"
 
 #include <atomic>
-#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <mutex>
+#include <vector>
 
 extern "C" const WinmmExport g_winmm_exports[];
 extern "C" const size_t g_winmm_export_count;
@@ -37,6 +39,8 @@ namespace {
 
 constexpr int kDefaultModelQualityFloor = 3;
 constexpr uint32_t kGfxCfgRva = 0x38cf3c0;
+constexpr size_t kRowBytes = 0x78;
+constexpr size_t kMaxRows = 64;
 // WILD HEARTS.exe 1.0.3.3 (Steam): CGameHardwareDependentGraphicsConfig row loader prologue.
 constexpr uint8_t kGfxCfgPrologue[16] = {
     0x4c, 0x8b, 0xdc, 0x55, 0x56, 0x48, 0x8b, 0xec, 0x48, 0x83, 0xec, 0x68, 0x48, 0x8b, 0x05, 0xfd,
@@ -45,7 +49,6 @@ constexpr uint8_t kGfxCfgPrologue[16] = {
 using FnGfxCfg = uint64_t (*)(uint64_t, uint64_t, uint64_t);
 
 FnGfxCfg g_origGfxCfg = nullptr;
-std::atomic<uint32_t> g_fixCount{0};
 std::atomic<int> g_loggedFixes{0};
 
 struct CfgIntDef
@@ -57,7 +60,6 @@ struct CfgIntDef
 };
 constexpr CfgIntDef kCfgIntDefs[] = {
     {0x24, false, "configPresetID", "cfg_preset_id"},
-    {0x28, false, "modelQualityID", "cfg_model_quality_id"},
     {0x2c, false, "textureFilteringID", "cfg_texture_filtering_id"},
     {0x30, false, "shadowQualityID", "cfg_shadow_quality_id"},
     {0x34, false, "reflectionQualityID", "cfg_reflection_quality_id"},
@@ -93,8 +95,75 @@ struct CfgOverrides
     int intValue[kCfgIntCount] = {};
     bool hasFloat[kCfgFloatCount] = {};
     float floatValue[kCfgFloatCount] = {};
+    int reloadKey = VK_F2;
+    char reloadKeyName[32] = "F2";
 };
+
+int ParseKeyName(const char* name, char* outName, size_t outNameCap)
+{
+    if (!name || !*name)
+        return 0;
+    char up[32] = {};
+    size_t n = std::strlen(name);
+    if (n >= sizeof(up))
+        n = sizeof(up) - 1;
+    for (size_t i = 0; i < n; ++i)
+    {
+        char c = name[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        up[i] = c;
+    }
+    if (up[0] == 'F' && up[1] >= '0' && up[1] <= '9')
+    {
+        const int num = std::atoi(up + 1);
+        if (num >= 1 && num <= 24)
+        {
+            if (outName)
+                std::snprintf(outName, outNameCap, "F%d", num);
+            return VK_F1 + (num - 1);
+        }
+    }
+    struct NamedKey { const char* name; int vk; };
+    static const NamedKey named[] = {
+        {"INSERT", VK_INSERT}, {"INS", VK_INSERT}, {"DELETE", VK_DELETE}, {"DEL", VK_DELETE},
+        {"HOME", VK_HOME}, {"END", VK_END}, {"PAGEUP", VK_PRIOR}, {"PGUP", VK_PRIOR},
+        {"PAGEDOWN", VK_NEXT}, {"PGDN", VK_NEXT}, {"PAUSE", VK_PAUSE}, {"SCROLLLOCK", VK_SCROLL},
+        {"SPACE", VK_SPACE}, {"TAB", VK_TAB}, {"BACKSPACE", VK_BACK}, {"ENTER", VK_RETURN},
+    };
+    for (const NamedKey& k : named)
+    {
+        if (std::strcmp(up, k.name) == 0)
+        {
+            if (outName)
+                std::snprintf(outName, outNameCap, "%s", k.name);
+            return k.vk;
+        }
+    }
+    // Hex (0xNN) or decimal virtual-key code.
+    char* end = nullptr;
+    long v = std::strtol(up, &end, 0);
+    if (end && *end == 0 && v >= 1 && v <= 254)
+    {
+        if (outName)
+            std::snprintf(outName, outNameCap, "VK_0x%02X", (unsigned)v);
+        return (int)v;
+    }
+    return 0;
+}
+
+struct RowState
+{
+    uint64_t ptr = 0;
+    uint32_t index = 0;
+    uint8_t original[kRowBytes] = {};
+};
+
+std::mutex g_stateMu;
 CfgOverrides g_cfg;
+std::vector<RowState> g_rows;
+wchar_t g_cfgPath[MAX_PATH * 2] = {};
+wchar_t g_modDir[MAX_PATH * 2] = {};
 
 void LogLine(const char* fmt, ...)
 {
@@ -141,7 +210,7 @@ bool ReadWholeFile(const wchar_t* path, char* out, size_t cap, size_t* outLen)
         *outLen = 0;
     if (!path || !out || cap < 2)
         return false;
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE)
         return false;
@@ -172,7 +241,7 @@ char* Trim(char* s)
     return s;
 }
 
-void ApplyConfigLine(char* line)
+void ApplyConfigLine(char* line, CfgOverrides* cfg, bool logKeys)
 {
     char* s = Trim(line);
     if (!*s || *s == '#' || *s == ';')
@@ -186,6 +255,24 @@ void ApplyConfigLine(char* line)
     if (!*key)
         return;
 
+    if (_stricmp(key, "reload_key") == 0)
+    {
+        char nm[32] = {};
+        const int vk = ParseKeyName(val, nm, sizeof(nm));
+        if (vk > 0)
+        {
+            cfg->reloadKey = vk;
+            std::snprintf(cfg->reloadKeyName, sizeof(cfg->reloadKeyName), "%s", nm);
+            if (logKeys)
+                LogLine("config: reload_key=%s (VK=0x%02X)", nm, (unsigned)vk);
+        }
+        else if (logKeys)
+        {
+            LogLine("config: reload_key '%s' invalid; keeping %s", val, cfg->reloadKeyName);
+        }
+        return;
+    }
+
     if (_stricmp(key, "model_quality_floor") == 0)
     {
         int v = std::atoi(val);
@@ -193,28 +280,33 @@ void ApplyConfigLine(char* line)
             v = 0;
         if (v > 3)
             v = 3;
-        g_cfg.modelQualityFloor = v;
-        LogLine("config: model_quality_floor=%d", v);
+        cfg->modelQualityFloor = v;
+        if (logKeys)
+            LogLine("config: model_quality_floor=%d [restart-required]", v);
         return;
     }
     for (size_t i = 0; i < kCfgIntCount; ++i)
     {
         if (_stricmp(key, kCfgIntDefs[i].key) != 0)
             continue;
-        int v = std::atoi(val);
-        if (v < 0)
+        const int raw = std::atoi(val);
+        if (raw < 0)
         {
-            g_cfg.hasInt[i] = false;
-            LogLine("config: %s=off", kCfgIntDefs[i].key);
+            cfg->hasInt[i] = false;
+            if (logKeys)
+                LogLine("config: %s=off", kCfgIntDefs[i].key);
             return;
         }
+        int v = raw;
         if (kCfgIntDefs[i].isByte)
             v = (v != 0) ? 1 : 0;
         else if (v > 31)
             v = 31;
-        g_cfg.hasInt[i] = true;
-        g_cfg.intValue[i] = v;
-        LogLine("config: %s=%d (%s +0x%x)", kCfgIntDefs[i].key, v, kCfgIntDefs[i].name, kCfgIntDefs[i].offset);
+        cfg->hasInt[i] = true;
+        cfg->intValue[i] = v;
+        if (logKeys)
+            LogLine("config: %s=%d (%s +0x%x) [restart-required]", kCfgIntDefs[i].key, v, kCfgIntDefs[i].name,
+                    kCfgIntDefs[i].offset);
         return;
     }
     for (size_t i = 0; i < kCfgFloatCount; ++i)
@@ -224,59 +316,50 @@ void ApplyConfigLine(char* line)
         const double d = std::atof(val);
         if (!(d == d) || d < 0.0 || d > 1000.0)
         {
-            g_cfg.hasFloat[i] = false;
-            LogLine("config: %s invalid/ignored (%s)", kCfgFloatDefs[i].key, val);
+            cfg->hasFloat[i] = false;
+            if (logKeys)
+                LogLine("config: %s invalid/ignored (%s)", kCfgFloatDefs[i].key, val);
             return;
         }
-        g_cfg.hasFloat[i] = true;
-        g_cfg.floatValue[i] = (float)d;
-        LogLine("config: %s=%.6g (%s +0x%x)", kCfgFloatDefs[i].key, d, kCfgFloatDefs[i].name, kCfgFloatDefs[i].offset);
+        cfg->hasFloat[i] = true;
+        cfg->floatValue[i] = (float)d;
+        if (logKeys)
+            LogLine("config: %s=%.6g (%s +0x%x) [live]", kCfgFloatDefs[i].key, d, kCfgFloatDefs[i].name,
+                    kCfgFloatDefs[i].offset);
         return;
     }
-    LogLine("config: unknown key '%s' ignored", key);
+    if (logKeys)
+        LogLine("config: unknown key '%s' ignored", key);
 }
 
-void LoadConfig()
+// Parses path into *out (defaults first). Returns false if the file does not exist/could not be read.
+bool LoadConfigFile(const wchar_t* path, CfgOverrides* out, bool logKeys, const char* context)
 {
-    wchar_t modPath[MAX_PATH * 2] = {};
-    HMODULE self = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCWSTR>(&LoadConfig), &self) ||
-        !self || GetModuleFileNameW(self, modPath, (DWORD)std::size(modPath)) == 0)
-        return;
-    wchar_t* slash = wcsrchr(modPath, L'\\');
-    if (slash)
-        slash[1] = 0;
-    wchar_t cfgPath[MAX_PATH * 2] = {};
-    swprintf_s(cfgPath, L"%sWHLodFix.ini", modPath);
-
+    *out = CfgOverrides();
     char buf[65536] = {};
     size_t len = 0;
-    if (!ReadWholeFile(cfgPath, buf, sizeof(buf), &len))
+    if (!ReadWholeFile(path, buf, sizeof(buf), &len))
     {
-        LogLine("config: no WHLodFix.ini next to winmm.dll; defaults (floor=%d, overrides off)",
-                g_cfg.modelQualityFloor);
-        return;
+        if (logKeys)
+            LogLine("%s: no WHLodFix.ini; defaults (floor=%d, overrides off)", context, out->modelQualityFloor);
+        return false;
     }
-    wchar_t shown[MAX_PATH * 2] = {};
-    swprintf_s(shown, L"%s", cfgPath);
-    char shownA[MAX_PATH * 4] = {};
-    WideCharToMultiByte(CP_ACP, 0, shown, -1, shownA, sizeof(shownA), nullptr, nullptr);
-    LogLine("config: loaded %s (%zu bytes)", shownA, len);
-
+    if (logKeys)
+        LogLine("%s: loaded WHLodFix.ini (%zu bytes)", context, len);
     char* p = buf;
     while (*p)
     {
         char* next = std::strchr(p, '\n');
         if (!next)
         {
-            ApplyConfigLine(p);
+            ApplyConfigLine(p, out, logKeys);
             break;
         }
         *next = 0;
-        ApplyConfigLine(p);
+        ApplyConfigLine(p, out, logKeys);
         p = next + 1;
     }
+    return true;
 }
 
 uintptr_t WinmmMissing()
@@ -351,123 +434,267 @@ bool IsRangeAccessible(uint64_t addr, size_t len, bool needWrite)
     return true;
 }
 
-// CGameHardwareDependentGraphicsConfig row loader: (configRow, assetData, rowIndex).
-uint64_t DetourGfxCfg(uint64_t a, uint64_t b, uint64_t c)
+// Apply floor + current overrides to one row, using its original snapshot to restore fields
+// when an override is removed. Caller holds g_stateMu.
+void ApplyRowLocked(RowState& r, const CfgOverrides& cfg, bool reload)
 {
-    uint64_t ret = g_origGfxCfg(a, b, c);
-    if (!IsRangeAccessible(a, 0x78, false))
-        return ret;
-
-    // 1) Model-quality floor (default 3 = High preset) so static field objects keep full LODs.
-    if (g_cfg.modelQualityFloor > 0 && IsRangeAccessible(a + 0x28, sizeof(int), true))
+    if (!IsRangeAccessible(r.ptr, kRowBytes, false))
     {
-        int* mq = reinterpret_cast<int*>(a + 0x28);
-        const int old = *mq;
-        if (old < g_cfg.modelQualityFloor)
+        if (reload)
+            LogLine("reapply: row=%llu ptr=0x%llx inaccessible; skipped", (unsigned long long)r.index,
+                    (unsigned long long)r.ptr);
+        return;
+    }
+    uint8_t* live = reinterpret_cast<uint8_t*>(r.ptr);
+    const char* tag = reload ? "reapply" : "cfg";
+
+    // modelQualityID (+0x28) has one control only: model_quality_floor.
+    // Floor 1..3 raises lower rows to that level; 0 restores the row's original value.
+    if (IsRangeAccessible(r.ptr + 0x28, sizeof(int), true))
+    {
+        int origMq = 0;
+        std::memcpy(&origMq, r.original + 0x28, 4);
+        int wantMq = origMq;
+        if (cfg.modelQualityFloor > 0 && wantMq < cfg.modelQualityFloor)
+            wantMq = cfg.modelQualityFloor;
+        int curMq = 0;
+        std::memcpy(&curMq, live + 0x28, 4);
+        if (curMq != wantMq)
         {
-            *mq = g_cfg.modelQualityFloor;
-            const int ln = g_loggedFixes.fetch_add(1, std::memory_order_relaxed);
-            if (ln < 32)
-                LogLine("cfgfix: row=%llu modelQualityID(+0x28) %d -> %d",
-                        (unsigned long long)c, old, g_cfg.modelQualityFloor);
+            std::memcpy(live + 0x28, &wantMq, 4);
+            LogLine("%s: row=%llu modelQualityID(+0x28) %d -> %d", reload ? "reapply" : "cfgfix",
+                    (unsigned long long)r.index, curMq, wantMq);
         }
     }
 
-    // 2) Optional explicit overrides (applied after the floor; cfg_model_quality_id can lower it).
     for (size_t i = 0; i < kCfgIntCount; ++i)
     {
-        if (!g_cfg.hasInt[i])
-            continue;
         const CfgIntDef& d = kCfgIntDefs[i];
-        if (!IsRangeAccessible(a + d.offset, d.isByte ? 1 : 4, true))
+        if (!IsRangeAccessible(r.ptr + d.offset, d.isByte ? 1 : 4, true))
             continue;
+        int desired = 0;
         if (d.isByte)
         {
-            uint8_t* p = reinterpret_cast<uint8_t*>(a + d.offset);
-            const unsigned old = *p;
-            const unsigned nv = (unsigned)(g_cfg.intValue[i] ? 1 : 0);
-            if (old != nv)
+            desired = r.original[d.offset];
+        }
+        else
+        {
+            std::memcpy(&desired, r.original + d.offset, 4);
+        }
+        if (cfg.hasInt[i])
+            desired = cfg.intValue[i];
+
+        if (d.isByte)
+        {
+            const unsigned cur = live[d.offset];
+            const unsigned nv = (unsigned)(desired ? 1 : 0);
+            if (cur != nv)
             {
-                *p = (uint8_t)nv;
-                LogLine("cfgsweep: row=%llu %s(+0x%x) %u -> %u",
-                        (unsigned long long)c, d.name, d.offset, old, nv);
+                live[d.offset] = (uint8_t)nv;
+                LogLine("%s: row=%llu %s(+0x%x) %u -> %u", reload ? "reapply" : tag,
+                        (unsigned long long)r.index, d.name, d.offset, cur, nv);
             }
         }
         else
         {
-            int* p = reinterpret_cast<int*>(a + d.offset);
-            const int old = *p;
-            const int nv = g_cfg.intValue[i];
-            if (old != nv)
+            int cur = 0;
+            std::memcpy(&cur, live + d.offset, 4);
+            if (cur != desired)
             {
-                *p = nv;
-                LogLine("cfgsweep: row=%llu %s(+0x%x) %d -> %d",
-                        (unsigned long long)c, d.name, d.offset, old, nv);
+                std::memcpy(live + d.offset, &desired, 4);
+                LogLine("%s: row=%llu %s(+0x%x) %d -> %d", reload ? "reapply" : tag,
+                        (unsigned long long)r.index, d.name, d.offset, cur, desired);
             }
         }
     }
     for (size_t i = 0; i < kCfgFloatCount; ++i)
     {
-        if (!g_cfg.hasFloat[i])
-            continue;
         const CfgFloatDef& d = kCfgFloatDefs[i];
-        if (!IsRangeAccessible(a + d.offset, sizeof(float), true))
+        if (!IsRangeAccessible(r.ptr + d.offset, sizeof(float), true))
             continue;
-        float* p = reinterpret_cast<float*>(a + d.offset);
-        const float old = *p;
-        const float nv = g_cfg.floatValue[i];
-        if (old != nv)
+        float desired = 0.0f;
+        std::memcpy(&desired, r.original + d.offset, 4);
+        if (cfg.hasFloat[i])
+            desired = cfg.floatValue[i];
+        float cur = 0.0f;
+        std::memcpy(&cur, live + d.offset, 4);
+        if (std::memcmp(&cur, &desired, sizeof(float)) != 0)
         {
-            *p = nv;
-            LogLine("cfgsweep: row=%llu %s(+0x%x) %.6g -> %.6g",
-                    (unsigned long long)c, d.name, d.offset, (double)old, (double)nv);
+            std::memcpy(live + d.offset, &desired, sizeof(float));
+            LogLine("%s: row=%llu %s(+0x%x) %.6g -> %.6g", reload ? "reapply" : tag,
+                    (unsigned long long)r.index, d.name, d.offset, (double)cur, (double)desired);
         }
     }
+}
+
+// CGameHardwareDependentGraphicsConfig row loader: (configRow, assetData, rowIndex).
+uint64_t DetourGfxCfg(uint64_t a, uint64_t b, uint64_t c)
+{
+    uint64_t ret = g_origGfxCfg(a, b, c);
+    if (!IsRangeAccessible(a, kRowBytes, false))
+        return ret;
+
+    std::lock_guard<std::mutex> lock(g_stateMu);
+    RowState* rs = nullptr;
+    for (RowState& r : g_rows)
+    {
+        if (r.ptr == a)
+        {
+            rs = &r;
+            break;
+        }
+    }
+    bool newRow = false;
+    if (!rs)
+    {
+        if (g_rows.size() >= kMaxRows)
+            return ret;
+        g_rows.emplace_back();
+        rs = &g_rows.back();
+        rs->ptr = a;
+        newRow = true;
+    }
+    // The loader just filled this row: snapshot the untouched values, then apply active config.
+    int rawMq = -1;
+    std::memcpy(&rawMq, reinterpret_cast<const uint8_t*>(a) + 0x28, 4);
+    std::memcpy(rs->original, reinterpret_cast<const uint8_t*>(a), kRowBytes);
+    rs->index = static_cast<uint32_t>(c);
+    if (newRow)
+        LogLine("rowload: idx=%u ptr=0x%llx raw_modelQualityID=%d (tracked_rows=%zu)", (unsigned)c,
+                (unsigned long long)a, rawMq, g_rows.size());
+    ApplyRowLocked(*rs, g_cfg, false);
     return ret;
 }
 
-void InstallGfxCfgHook()
+bool InstallGfxCfgHook()
 {
     HMODULE main = GetModuleHandleW(nullptr);
     if (!main)
     {
         LogLine("hook: no main module; skipped");
-        return;
+        return false;
     }
     const uint64_t base = reinterpret_cast<uint64_t>(main);
     uint8_t* target = reinterpret_cast<uint8_t*>(base + kGfxCfgRva);
     if (!IsRangeAccessible(reinterpret_cast<uint64_t>(target), sizeof(kGfxCfgPrologue), false))
     {
         LogLine("hook: target 0x%llx not readable; skipped (unsupported build)", (unsigned long long)(uint64_t)target);
-        return;
+        return false;
     }
     if (std::memcmp(target, kGfxCfgPrologue, sizeof(kGfxCfgPrologue)) != 0)
     {
         LogLine("hook: prologue mismatch at base=0x%llx rva=0x%x; skipped (unsupported build)",
                 (unsigned long long)base, kGfxCfgRva);
-        return;
+        return false;
     }
     MH_STATUS s = MH_Initialize();
     if (s != MH_OK && s != MH_ERROR_ALREADY_INITIALIZED)
     {
         LogLine("hook: MH_Initialize failed (%d)", (int)s);
-        return;
+        return false;
     }
     s = MH_CreateHook(target, reinterpret_cast<LPVOID>(&DetourGfxCfg), reinterpret_cast<LPVOID*>(&g_origGfxCfg));
     if (s != MH_OK)
     {
         LogLine("hook: MH_CreateHook failed (%d)", (int)s);
-        return;
+        return false;
     }
     s = MH_EnableHook(target);
     if (s != MH_OK)
     {
         LogLine("hook: MH_EnableHook failed (%d)", (int)s);
         MH_RemoveHook(target);
-        return;
+        return false;
     }
-    LogLine("hook: installed base=0x%llx rva=0x%x floor=%d", (unsigned long long)base, kGfxCfgRva,
+    LogLine("hook: installed base=0x%llx rva=0x%x floor=%d hotkey_reload=1", (unsigned long long)base, kGfxCfgRva,
             g_cfg.modelQualityFloor);
+    return true;
+}
+
+std::atomic<int> g_reloadKey{VK_F2};
+
+void ReloadFromHotkey()
+{
+    CfgOverrides next;
+    if (GetFileAttributesW(g_cfgPath) != INVALID_FILE_ATTRIBUTES)
+    {
+        if (!LoadConfigFile(g_cfgPath, &next, true, "hotkey"))
+        {
+            LogLine("hotkey: failed to read WHLodFix.ini; keeping current config");
+            return;
+        }
+    }
+    else
+    {
+        next = CfgOverrides();
+        LogLine("hotkey: WHLodFix.ini missing; restoring defaults (floor=%d, overrides off)", next.modelQualityFloor);
+    }
+    bool restartChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(g_stateMu);
+        if (next.modelQualityFloor != g_cfg.modelQualityFloor)
+            restartChanged = true;
+        for (size_t i = 0; i < kCfgIntCount; ++i)
+        {
+            if (next.hasInt[i] != g_cfg.hasInt[i] ||
+                (next.hasInt[i] && next.intValue[i] != g_cfg.intValue[i]))
+                restartChanged = true;
+        }
+        g_cfg = next;
+        g_reloadKey.store(g_cfg.reloadKey, std::memory_order_relaxed);
+        for (RowState& r : g_rows)
+            ApplyRowLocked(r, g_cfg, true);
+    }
+    LogLine("hotkey: applied WHLodFix.ini (reload_key=%s)", g_cfg.reloadKeyName);
+    if (restartChanged)
+        LogLine("hotkey: NOTE restart-required keys changed; row memory was updated live, but the engine may use "
+                "cached startup values until the game is restarted (e.g. shadowQualityID live can break lighting)");
+}
+
+DWORD WINAPI KeyThread(LPVOID)
+{
+    constexpr int kHotkeyId = 0x5748;
+    MSG initMsg = {};
+    PeekMessageW(&initMsg, nullptr, 0, 0, PM_NOREMOVE); // ensure thread message queue exists
+    int attemptedKey = 0;
+    int registeredKey = 0;
+    for (;;)
+    {
+        const int vk = g_reloadKey.load(std::memory_order_relaxed);
+        if (vk != attemptedKey)
+        {
+            if (registeredKey)
+                UnregisterHotKey(nullptr, kHotkeyId);
+            registeredKey = 0;
+            attemptedKey = vk;
+            if (vk > 0)
+            {
+                if (RegisterHotKey(nullptr, kHotkeyId, MOD_NOREPEAT, (UINT)vk))
+                    registeredKey = vk;
+                else
+                    LogLine("hotkey: RegisterHotKey failed for VK=0x%02X err=%lu", (unsigned)vk, GetLastError());
+            }
+        }
+        MSG msg = {};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            if (msg.message == WM_HOTKEY && msg.wParam == (WPARAM)kHotkeyId)
+            {
+                const int cur = g_reloadKey.load(std::memory_order_relaxed);
+                LogLine("hotkey: key VK=0x%02X pressed -> reloading WHLodFix.ini", (unsigned)cur);
+                ReloadFromHotkey();
+            }
+        }
+        Sleep(30);
+    }
+    return 0;
+}
+
+void StartKeyThread()
+{
+    HANDLE h = CreateThread(nullptr, 0, KeyThread, nullptr, 0, nullptr);
+    if (h)
+        CloseHandle(h);
 }
 
 INIT_ONCE g_initOnce = INIT_ONCE_STATIC_INIT;
@@ -478,9 +705,25 @@ DWORD WINAPI InitThread(LPVOID)
     InitOnceExecuteOnce(
         &g_initOnce,
         [](PINIT_ONCE, PVOID, PVOID*) -> BOOL {
-            LoadConfig();
+            wchar_t modPath[MAX_PATH * 2] = {};
+            HMODULE self = nullptr;
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCWSTR>(&LoadConfigFile), &self) &&
+                self && GetModuleFileNameW(self, modPath, (DWORD)std::size(modPath)) > 0)
+            {
+                wchar_t* slash = wcsrchr(modPath, L'\\');
+                if (slash)
+                    slash[1] = 0;
+                wcscpy_s(g_modDir, modPath);
+                swprintf_s(g_cfgPath, L"%sWHLodFix.ini", modPath);
+            }
+            LoadConfigFile(g_cfgPath, &g_cfg, true, "config");
             EnsureWinmmResolved();
             InstallGfxCfgHook();
+            g_reloadKey.store(g_cfg.reloadKey, std::memory_order_relaxed);
+            LogLine("init: hotkey reload enabled (key=%s, VK=0x%02X); press to reload WHLodFix.ini",
+                    g_cfg.reloadKeyName, (unsigned)g_cfg.reloadKey);
+            StartKeyThread();
             return TRUE;
         },
         nullptr, nullptr);

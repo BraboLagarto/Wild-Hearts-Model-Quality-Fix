@@ -4,7 +4,7 @@ A tiny standalone fix for **WILD HEARTS** that keeps static field objects — tr
 
 Shipped as a single **`winmm.dll`** proxy. No `dxgi.dll` replacement, no D3D12 hooks, no overlays, no ReShade/OptiScaler conflicts, no required config file.
 
-**v1.1** adds optional exposure of the other `CGameHardwareDependentGraphicsConfig` fields found alongside `modelQualityID` (quality IDs, feature toggles, shadow/field clip-distance scales, LOD distance scale, `RLRSampleScale`) via an optional `WHLodFix.ini` next to `winmm.dll`.
+**v1.2** adds optional exposure of the other `CGameHardwareDependentGraphicsConfig` fields found alongside `modelQualityID` (quality IDs, feature toggles, shadow/field clip-distance scales, LOD distance scale, `RLRSampleScale`) via `WHLodFix.ini`, plus **hotkey live reload** (default `F2`).
 
 ## The problem
 
@@ -15,7 +15,8 @@ WILD HEARTS stores its per-preset graphics settings in `CGameHardwareDependentGr
 - `winmm.dll` is a proxy for the system `winmm.dll`: all 181 exports are forwarded by name/ordinal to `%SystemRoot%\System32\winmm.dll` (resolved lazily on first use).
 - On startup it hooks the game's graphics-config row loader (`WILD HEARTS.exe` 1.0.3.3 Steam, RVA `0x38cf3c0`) with a prologue-validated MinHook detour.
 - After each row loads, `modelQualityID` (`+0x28`) is floored to **3** by default. The check runs every time the game loads its graphics config, so it survives in-game graphics changes and "restore defaults".
-- Optional explicit overrides from `WHLodFix.ini` are applied after the floor (so `cfg_model_quality_id=2` can deliberately lower it for testing).
+- `modelQualityID` has only one config control: `model_quality_floor` (0 restores the original row value).
+- **Hotkey reload:** a thread registers `reload_key` (default **F2**, `RegisterHotKey`) and on press re-reads `WHLodFix.ini`, applies the new overrides to every tracked loaded row in memory, and restores fields whose keys were removed. Deleting the file and pressing the key restores defaults (`floor=3`, no overrides).
 - **Fail-closed:** if the executable build / prologue bytes do not match, no hook is installed and nothing changes.
 - No game installation files are modified. No anti-cheat / DRM bypass. No other modules are hooked.
 
@@ -33,38 +34,53 @@ Copy `WHLodFix.ini.example` to `WHLodFix.ini` next to `winmm.dll` and uncomment 
 
 Flat `key=value`, `#`/`;` comments. All offsets verified from the 1.0.3.3 row loader (`0x1438cf3c0`). Overrides are in memory after each row load; the game may save them into its own settings on exit.
 
-| Key | Offset | Type | Notes |
+### Live reload: `reload_key=F2`
+
+Edit and save `WHLodFix.ini`, then press `reload_key` in-game (default **F2**). Names: `F1..F24`, `INSERT/DELETE/HOME/END/PGUP/PGDN/PAUSE/SCROLLLOCK/SPACE/TAB/BACKSPACE/ENTER`, or a virtual-key code like `0x71`. Changing `reload_key` takes effect after the next reload (press the old key once, then the new key).
+
+**Live vs restart-required**
+- `[live]` float scale keys (`cfg_shadow_clip_scale`, `cfg_field_clip_scale`, `cfg_field_lod_scale`, `cfg_rlr_sample_scale`): read per-frame/per-pass; F2 applies them immediately.
+- `[restart-required]` `model_quality_floor`, quality/preset IDs and toggles: cached by the engine at startup / graphics-config apply. Editing them live updates row memory but may have no effect or produce inconsistent rendering — confirmed `shadowQualityID=2` changed live broke lighting except at a narrow camera angle, and live `modelQualityID` changes did not change the cached field-LOD behavior. **Set these before launching the game.**
+
+### Keys
+
+| Key | Offset | Live? | Notes |
 |---|---|---|---|
-| `model_quality_floor` | `+0x28` | int 0..3 | Default 3. 0 disables the floor. |
-| `cfg_preset_id` | `+0x24` | int | configPresetID (0=lowest, 2=hardware-default, 3=High, 4=low/custom). |
-| `cfg_model_quality_id` | `+0x28` | int | modelQualityID override applied after the floor (2 = vanilla LOD bug). |
-| `cfg_texture_filtering_id` | `+0x2c` | int | textureFilteringID (0..2). |
-| `cfg_shadow_quality_id` | `+0x30` | int | shadowQualityID quality tier (0..2). |
-| `cfg_reflection_quality_id` | `+0x34` | int | reflectionQualityID (0..2). |
-| `cfg_gi_id` | `+0x38` | int | globalIlluminationID (0..2). |
-| `cfg_cloud_quality_id` | `+0x3c` | int | cloudQualityID (0..2). |
-| `cfg_particle_visible_id` | `+0x48` | int | particleVisibleNumType (0..2). |
-| `cfg_procedural_density_id` | `+0x4c` | int | proceduralDensityID (0..2). |
-| `cfg_enable_hdr` | `+0x59` | 0/1 | enableHDR. |
-| `cfg_enable_motion_blur` | `+0x5a` | 0/1 | enableMotionBlur. |
-| `cfg_enable_ao` | `+0x5b` | 0/1 | enableAmbientOcclusion. |
-| `cfg_enable_dof` | `+0x5c` | 0/1 | enableDOF. |
-| `cfg_rlr_sample_scale` | `+0x68` | float | `RLRSampleScale` — sampling scale for the engine's RLR (ray-marched reflection) system; default 1.0 (some low rows 0). Pre-existing value was 4.0 in one user row from an early experiment. |
-| `cfg_shadow_clip_scale` | `+0x6c` | float | `shadowClipDistScale` — shadow clip / draw distance scale; default 1.0. **Effect untested.** |
-| `cfg_field_clip_scale` | `+0x70` | float | `fieldObjectClipDistScale` — field-object clip / draw distance scale; default 1.0. **Untested.** |
-| `cfg_field_lod_scale` | `+0x74` | float | `fieldObjectLODDistScale` — field-object LOD distance scale; default 1.0. 4.0 did **not** fix proxy LODs when `modelQualityID=2`. |
+| `reload_key` | — | hotkey | Key that reloads and applies this file (default `F2`). |
+| `model_quality_floor` | `+0x28` | **restart** | Default 3. Only control for `modelQualityID`; 0 restores original row value (vanilla LOD bug). |
+| `cfg_preset_id` | `+0x24` | **restart** | configPresetID (0=lowest, 2=hardware-default, 3=High, 4=low/custom). |
+| `cfg_texture_filtering_id` | `+0x2c` | **restart** | textureFilteringID (0..2). |
+| `cfg_shadow_quality_id` | `+0x30` | **restart** | shadowQualityID quality tier (0..2). Live change can break lighting. |
+| `cfg_reflection_quality_id` | `+0x34` | **restart** | reflectionQualityID (0..2). |
+| `cfg_gi_id` | `+0x38` | **restart** | globalIlluminationID (0..2). |
+| `cfg_cloud_quality_id` | `+0x3c` | **restart** | cloudQualityID (0..2). |
+| `cfg_particle_visible_id` | `+0x48` | **restart** | particleVisibleNumType (0..2). |
+| `cfg_procedural_density_id` | `+0x4c` | **restart** | proceduralDensityID (0..2). |
+| `cfg_enable_hdr` | `+0x59` | **restart** | enableHDR (0/1). |
+| `cfg_enable_motion_blur` | `+0x5a` | **restart** | enableMotionBlur (0/1). |
+| `cfg_enable_ao` | `+0x5b` | **restart** | enableAmbientOcclusion (0/1). |
+| `cfg_enable_dof` | `+0x5c` | **restart** | enableDOF (0/1). |
+| `cfg_rlr_sample_scale` | `+0x68` | **live** | `RLRSampleScale`, default 1.0 (some low rows 0): sampling density/quality multiplier for RLR ray-marched reflections; >1 denser/higher quality and GPU cost, <1 sparser/cheaper. |
+| `cfg_shadow_clip_scale` | `+0x6c` | **live** | `shadowClipDistScale`, default 1.0: multiplier on shadow clip / draw distance; >1 extends shadow range, <1 pulls it in. Tested live 0.5–6. |
+| `cfg_field_clip_scale` | `+0x70` | **live** | `fieldObjectClipDistScale`, default 1.0: multiplier on field-object clip / draw distance; >1 keeps field objects visible farther, <1 culls sooner. Tested live 1–4. |
+| `cfg_field_lod_scale` | `+0x74` | **live** | `fieldObjectLODDistScale`, default 1.0: multiplier on field-object LOD switch distance; >1 delays LOD downgrades (keeps higher detail farther, more geometry), <1 switches sooner. Tested live 0.1–4. Does **not** replace `modelQualityID=3`: with `modelQualityID=2`, 4.0 still collapsed to proxies. |
 
-### What is `RLRSampleScale`?
+### Float scale keys in detail
 
-`RLRSampleScale` (`+0x68`) is not related to LODs or shadows. KTGL strings and shader bindings show **RLR** is the engine's ray-marched reflection pipeline: `MergeRLRPass`, `MergeRLR2Pass`, `CPhysicallyBasedMergeRLRShader`, `CPhysicallyBased2MergeRLRShader`, `RLRMaxRaySamples`, `RLRSampleFadeStart`, `RLRPixelsPerStep`, `RLRRayMarchType`, `RLRReflectFarPlaneType`, `RLRContactHardeningType`, `RLRAvoidPenetrationType`, `RLRResolution`, `RLRSkipMaskThreshold`, `RLRWeightSourceLevelLimit`, `RLRLODCollectionStartWeight`, and `sRLR` + `sDist` textures read by the deferred ambient lighting pass. `RLRSampleScale` is therefore a scalar multiplier for the RLR reflection ray-march sampling; the exact acronym expansion is not printed in the binary. Changing it 1.0 ↔ 4.0 had no effect on the field-object LOD bug.
+- **`cfg_shadow_clip_scale` (`shadowClipDistScale`, `+0x6c`)** — shadow draw/clip distance multiplier relative to the row default `1.0`. Higher values keep shadow casters/clip distance farther from the camera; lower values pull shadow range in. It does not change shadow resolution, cascade count or quality tier (those belong to restart-only `shadowQualityID`). Verified live at 0.5/1/2/4/6.
+- **`cfg_field_clip_scale` (`fieldObjectClipDistScale`, `+0x70`)** — field-object clip/draw distance multiplier (trees, rocks, props). `>1` keeps field objects present farther; `<1` culls them closer. Verified live at 1/2/4.
+- **`cfg_field_lod_scale` (`fieldObjectLODDistScale`, `+0x74`)** — multiplier on distance at which field objects switch LODs. `>1` keeps higher-detail models farther out (delays LOD downgrade, higher geometry cost); `<1` drops to lower-detail proxies sooner. Verified live 0.1/0.4/1/2/3/4. With `modelQualityID=2`, setting it to 4.0 did not prevent proxy collapse.
+- **`cfg_rlr_sample_scale` (`RLRSampleScale`, `+0x68`)** — not LOD or shadow related. KTGL strings/shaders show RLR is the engine's ray-marched reflection pipeline (`MergeRLRPass`, `MergeRLR2Pass`, `CPhysicallyBasedMergeRLRShader`, `CPhysicallyBased2MergeRLRShader`, `RLRMaxRaySamples`, `RLRSampleFadeStart`, `RLRPixelsPerStep`, `RLRRayMarchType`, `RLRReflectFarPlaneType`, `RLRContactHardeningType`, `RLRAvoidPenetrationType`, `RLRResolution`, `RLRSkipMaskThreshold`, `RLRWeightSourceLevelLimit`, `RLRLODCollectionStartWeight`; `sRLR` + `sDist` textures are read by deferred ambient lighting). `RLRSampleScale` is a scalar multiplier for reflection ray-march sampling: `>1` = denser/higher-quality reflection samples with more GPU cost, `<1` = sparser/cheaper. Exact acronym expansion and formula are not printed in the binary; visual quality range not characterized yet. Changing it 1.0 ↔ 4.0 had no effect on the field-object LOD bug.
 
 ## Verify / uninstall
 
 - Log: `%LOCALAPPDATA%\WildHeartsModelQualityFix\fix.log`
-  - `config: loaded ...` and per-key `config: <key>=...` lines when the ini is present
-  - `hook: installed base=... rva=0x38cf3c0 floor=3`
+  - `config: loaded WHLodFix.ini ...` and per-key `config: <key>=... [live|restart-required]`
+  - `hook: installed base=... rva=0x38cf3c0 floor=3 hotkey_reload=1`
+  - `rowload: idx=... ptr=... raw_modelQualityID=...` (startup row tracking)
   - `cfgfix: row=... modelQualityID(+0x28) 2 -> 3`
-  - `cfgsweep: row=... <field>(+0x...) old -> new` for each applied override
+  - `hotkey: key VK=0x71 pressed -> reloading WHLodFix.ini`, `hotkey: applied ...`, optional `hotkey: NOTE restart-required keys changed ...`
+  - `reapply: row=... <field>(+0x...) old -> new` for live row updates
   - `hook: prologue mismatch ... skipped` means the game build is not the verified one (1.0.3.3 Steam).
 - Uninstall: delete `winmm.dll` (and optional ini) from the game folder.
 - Note: the game saves its own graphics settings; after removing the fix/overrides, raised values may persist until graphics settings are reset to defaults (or clear the saved row).
@@ -80,7 +96,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 - Generates the winmm forwarding stubs from the local `System32\winmm.dll` export table (names + ordinals).
 - Compiles `src\winmm_fix.cpp` with static CRT (`/MT`) and statically links vendored MinHook.
 - Output: `build\proxy\winmm.dll` (also copied to `winmm.dll` in the repository root).
-- Resulting DLL depends only on `KERNEL32.dll`.
+- Resulting DLL depends only on `KERNEL32.dll` and `USER32.dll`.
 
 ## Credits / license
 
