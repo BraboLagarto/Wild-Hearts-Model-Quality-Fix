@@ -72,7 +72,9 @@ model_quality_floor=3
 
 # ============================================================================
 # RESTART-REQUIRED: quality / preset IDs [restart-required]
-# Set before launch. Commented = keep the game row's value. Values 0..31 (observed 0..4).
+# Set before launch. Commented = keep the game row's value. The proxy clamps integers to 0..31 as a
+# guard, NOT an engine-verified range: only observed values are confirmed (quality IDs 0..2,
+# configPresetID 0/2/3/4). Other values are untested and may break rendering.
 # ============================================================================
 # cfg_preset_id=              # +0x24 configPresetID (0=lowest, 2=hardware-default, 3=High, 4=low/custom)
 # cfg_texture_filtering_id=   # +0x2c textureFilteringID (0=lowest, 1=hardware/low, 2=High)
