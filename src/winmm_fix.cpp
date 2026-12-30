@@ -68,7 +68,7 @@ constexpr CfgIntDef kCfgIntDefs[] = {
     {0x3c, false, "cloudQualityID", "cfg_cloud_quality_id", false},
     {0x48, false, "particleVisibleNumType", "cfg_particle_visible_id", false},
     {0x4c, false, "proceduralDensityID", "cfg_procedural_density_id", false},
-    // Post-process feature toggles: boolean pass flags read per frame (motion blur verified live).
+    // Post-process feature toggles: boolean pass flags read per frame (all verified live).
     {0x59, true, "enableHDR", "cfg_enable_hdr", false},
     {0x5a, true, "enableMotionBlur", "cfg_enable_motion_blur", true},
     {0x5b, true, "enableAmbientOcclusion", "cfg_enable_ao", true},

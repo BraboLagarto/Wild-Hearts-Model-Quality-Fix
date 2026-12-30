@@ -8,8 +8,7 @@
 # Live reload: edit this file, save, then press reload_key in-game (default F2).
 #   [live]             = float scale keys and post-process toggles (enableMotionBlur,
 #                        enableAmbientOcclusion, enableDOF): read per-frame/per-pass, safe to
-#                        change with F2. Motion blur verified live in-game; AO/DOF use the
-#                        same boolean pass-flag path (verify visually).
+#                        change with F2. All three toggles confirmed live in-game.
 #   [restart-required] = model_quality_floor, cfg_enable_hdr and quality/preset IDs: cached
 #                        by the engine at startup/graphics-config apply. Editing them live
 #                        updates the row memory but may have no effect or produce
@@ -89,8 +88,8 @@ model_quality_floor=3
 # Read per frame; F2 applies immediately. Comment out to restore the row's original value.
 # ============================================================================
 # cfg_enable_motion_blur=1    # +0x5a enableMotionBlur (confirmed live in-game)
-# cfg_enable_ao=1             # +0x5b enableAmbientOcclusion (same per-frame pass toggle; verify visually)
-# cfg_enable_dof=1            # +0x5c enableDOF (same per-frame pass toggle; verify visually)
+# cfg_enable_ao=1             # +0x5b enableAmbientOcclusion (confirmed live in-game)
+# cfg_enable_dof=1            # +0x5c enableDOF (confirmed live in-game)
 
 # ============================================================================
 # RESTART-REQUIRED: HDR toggle [restart-required] (0/1)
