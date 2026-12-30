@@ -57,20 +57,22 @@ struct CfgIntDef
     bool isByte;
     const char* name;
     const char* key;
+    bool live; // true: re-read by engine per frame/pass (safe to apply with F2)
 };
 constexpr CfgIntDef kCfgIntDefs[] = {
-    {0x24, false, "configPresetID", "cfg_preset_id"},
-    {0x2c, false, "textureFilteringID", "cfg_texture_filtering_id"},
-    {0x30, false, "shadowQualityID", "cfg_shadow_quality_id"},
-    {0x34, false, "reflectionQualityID", "cfg_reflection_quality_id"},
-    {0x38, false, "globalIlluminationID", "cfg_gi_id"},
-    {0x3c, false, "cloudQualityID", "cfg_cloud_quality_id"},
-    {0x48, false, "particleVisibleNumType", "cfg_particle_visible_id"},
-    {0x4c, false, "proceduralDensityID", "cfg_procedural_density_id"},
-    {0x59, true, "enableHDR", "cfg_enable_hdr"},
-    {0x5c, true, "enableDOF", "cfg_enable_dof"},
-    {0x5a, true, "enableMotionBlur", "cfg_enable_motion_blur"},
-    {0x5b, true, "enableAmbientOcclusion", "cfg_enable_ao"},
+    {0x24, false, "configPresetID", "cfg_preset_id", false},
+    {0x2c, false, "textureFilteringID", "cfg_texture_filtering_id", false},
+    {0x30, false, "shadowQualityID", "cfg_shadow_quality_id", false},
+    {0x34, false, "reflectionQualityID", "cfg_reflection_quality_id", false},
+    {0x38, false, "globalIlluminationID", "cfg_gi_id", false},
+    {0x3c, false, "cloudQualityID", "cfg_cloud_quality_id", false},
+    {0x48, false, "particleVisibleNumType", "cfg_particle_visible_id", false},
+    {0x4c, false, "proceduralDensityID", "cfg_procedural_density_id", false},
+    // Post-process feature toggles: boolean pass flags read per frame (motion blur verified live).
+    {0x59, true, "enableHDR", "cfg_enable_hdr", false},
+    {0x5a, true, "enableMotionBlur", "cfg_enable_motion_blur", true},
+    {0x5b, true, "enableAmbientOcclusion", "cfg_enable_ao", true},
+    {0x5c, true, "enableDOF", "cfg_enable_dof", true},
 };
 constexpr size_t kCfgIntCount = sizeof(kCfgIntDefs) / sizeof(kCfgIntDefs[0]);
 
@@ -305,8 +307,8 @@ void ApplyConfigLine(char* line, CfgOverrides* cfg, bool logKeys)
         cfg->hasInt[i] = true;
         cfg->intValue[i] = v;
         if (logKeys)
-            LogLine("config: %s=%d (%s +0x%x) [restart-required]", kCfgIntDefs[i].key, v, kCfgIntDefs[i].name,
-                    kCfgIntDefs[i].offset);
+            LogLine("config: %s=%d (%s +0x%x) [%s]", kCfgIntDefs[i].key, v, kCfgIntDefs[i].name,
+                    kCfgIntDefs[i].offset, kCfgIntDefs[i].live ? "live" : "restart-required");
         return;
     }
     for (size_t i = 0; i < kCfgFloatCount; ++i)
@@ -636,8 +638,9 @@ void ReloadFromHotkey()
             restartChanged = true;
         for (size_t i = 0; i < kCfgIntCount; ++i)
         {
-            if (next.hasInt[i] != g_cfg.hasInt[i] ||
-                (next.hasInt[i] && next.intValue[i] != g_cfg.intValue[i]))
+            if (!kCfgIntDefs[i].live &&
+                (next.hasInt[i] != g_cfg.hasInt[i] ||
+                 (next.hasInt[i] && next.intValue[i] != g_cfg.intValue[i])))
                 restartChanged = true;
         }
         g_cfg = next;

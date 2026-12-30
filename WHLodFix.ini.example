@@ -6,12 +6,15 @@
 # (0x78-byte row, WILD HEARTS.exe 1.0.3.3 loader 0x1438cf3c0).
 #
 # Live reload: edit this file, save, then press reload_key in-game (default F2).
-#   [live]             = float scale keys: read per-frame/per-pass, safe to change with F2.
-#   [restart-required] = model_quality_floor, quality/preset IDs and toggles: cached by the
-#                        engine at startup/graphics-config apply. Editing them live updates
-#                        the row memory but may have no effect or produce inconsistent
-#                        rendering (confirmed: shadowQualityID=2 changed live broke lighting
-#                        except at a narrow camera angle). Set these before launching.
+#   [live]             = float scale keys and post-process toggles (enableMotionBlur,
+#                        enableAmbientOcclusion, enableDOF): read per-frame/per-pass, safe to
+#                        change with F2. Motion blur verified live in-game; AO/DOF use the
+#                        same boolean pass-flag path (verify visually).
+#   [restart-required] = model_quality_floor, cfg_enable_hdr and quality/preset IDs: cached
+#                        by the engine at startup/graphics-config apply. Editing them live
+#                        updates the row memory but may have no effect or produce
+#                        inconsistent rendering (confirmed: shadowQualityID=2 changed live
+#                        broke lighting except at a narrow camera angle). Set before launch.
 #   reload_key changes take effect after the next reload (press the old key once).
 #
 # Removing/commenting a key and pressing reload_key restores that field from the row's
@@ -82,9 +85,15 @@ model_quality_floor=3
 # cfg_procedural_density_id=  # +0x4c proceduralDensityID (0=lowest, 1=hardware/low, 2=High)
 
 # ============================================================================
-# RESTART-REQUIRED: feature toggles [restart-required] (0/1)
+# LIVE: post-process feature toggles [live] (0/1; nonzero normalizes to 1)
+# Read per frame; F2 applies immediately. Comment out to restore the row's original value.
 # ============================================================================
-# cfg_enable_hdr=             # +0x59 enableHDR
-# cfg_enable_motion_blur=     # +0x5a enableMotionBlur
-# cfg_enable_ao=              # +0x5b enableAmbientOcclusion
-# cfg_enable_dof=             # +0x5c enableDOF
+# cfg_enable_motion_blur=1    # +0x5a enableMotionBlur (confirmed live in-game)
+# cfg_enable_ao=1             # +0x5b enableAmbientOcclusion (same per-frame pass toggle; verify visually)
+# cfg_enable_dof=1            # +0x5c enableDOF (same per-frame pass toggle; verify visually)
+
+# ============================================================================
+# RESTART-REQUIRED: HDR toggle [restart-required] (0/1)
+# HDR/swapchain output mode is selected via startup/graphics-config apply.
+# ============================================================================
+# cfg_enable_hdr=0            # +0x59 enableHDR
