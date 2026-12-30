@@ -49,8 +49,8 @@ model_quality_floor=3
 #   Tested live at 0.5 / 1 / 2 / 4 / 6 / 10. At 10: more far casters cast shadows and near
 #   shadow detail improved, but models beyond the scene's shadow-cascade coverage still did
 #   not cast shadows (camera cascade/far settings and MaxShadowCasterNum are separate scene
-#   properties, not in this config row). Also try cfg_field_clip_scale / cfg_field_lod_scale
-#   if distant field props are culled/LOD-switched before they can cast shadows.
+#   properties, not in this config row). Raising cfg_field_clip_scale / cfg_field_lod_scale
+#   live as well did not make the remaining far models cast shadows (tested live).
 #cfg_shadow_clip_scale=1.0
 
 # cfg_field_clip_scale = fieldObjectClipDistScale (+0x70), default 1.0
